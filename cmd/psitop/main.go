@@ -92,7 +92,7 @@ func parseLine(line string) (string, Line, error) {
 	var err error
 	var seenAvg10, seenAvg60, seenAvg300, seenTotal bool
 
-	for _, field := range fields[1:] {
+	for _, field := range fields[1:] { // Skipping the first field 'some' or 'full'
 		key, value, found := strings.Cut(field, "=")
 		if !found {
 			return "", Line{}, fmt.Errorf("%w: field %q has no '='", ErrMalformed, field)
