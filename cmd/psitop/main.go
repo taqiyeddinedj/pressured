@@ -5,18 +5,24 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"strconv"
 	"strings"
 )
 
 func main() {
-	filepath := "/sys/fs/cgroup/irq.pressure"
+	filepath := "/sys/fs/cgroup/cpu.pressure"
 	file, err := os.Open(filepath)
 	if err != nil {
-		panic(err)
+		log.Fatal(err)
 	}
-	Parse(file)
+	defer file.Close()
+	p, err := Parse(file)
+	if err != nil {
+		log.Fatal(err)
+	}
+	fmt.Printf("%+v\n", p)
 }
 
 func concat(values []string) string {
@@ -40,7 +46,7 @@ type Pressure struct {
 var ErrMalformed = errors.New("psi: malformed pressure data")
 
 // Parse:
-// return the stalled time for some/all processes doing io/ram/cpu
+// Reads a pressure file and returns its "some" and "full" lines
 func Parse(r io.Reader) (Pressure, error) {
 	scanner := bufio.NewScanner(r)
 	var p Pressure
@@ -69,11 +75,11 @@ func Parse(r io.Reader) (Pressure, error) {
 			p.Full = line
 			p.HasFull = true
 		default:
-			return Pressure{}, fmt.Errorf("%w: ligne not known %q", ErrMalformed, kind)
+			return Pressure{}, fmt.Errorf("%w: unknown line %q", ErrMalformed, kind)
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return Pressure{}, fmt.Errorf("%w: scanner failed", ErrMalformed)
+		return Pressure{}, fmt.Errorf("%w: scanner failed", err)
 	}
 	if !p.HasSome && !p.HasFull {
 		return Pressure{}, fmt.Errorf("%w: no pressure lines", ErrMalformed)
