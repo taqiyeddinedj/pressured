@@ -1,3 +1,4 @@
 /psitop
 *.out
 tmp/
+testdata
