@@ -2,6 +2,7 @@ package psi
 
 import (
 	"errors"
+	"math"
 	"strings"
 	"testing"
 )
@@ -72,7 +73,7 @@ func TestParse(t *testing.T) {
 			got, err := Parse(reader)
 
 			if tt.wantErr != nil {
-				if !errors.Is(tt.wantErr, ErrMalformed) {
+				if !errors.Is(err, tt.wantErr) {
 					t.Errorf("got error %v, want %v", err, tt.wantErr)
 				}
 				return
@@ -86,4 +87,36 @@ func TestParse(t *testing.T) {
 			}
 		})
 	}
+}
+
+func FuzzParse(f *testing.F) {
+	f.Add("some avg10=1.50 avg60=2.00 avg300=0.50 total=12345\nfull avg10=0.50 avg60=1.00 avg300=0.10 total=5000\n")
+	f.Add("some avg10=0.00 avg60=0.00 avg300=0.00 total=0")
+	f.Add("")
+	f.Add("garbage string = = =")
+
+	f.Fuzz(func(t *testing.T, a string) {
+		p, err := Parse(strings.NewReader(a))
+
+		// If the parser reject an input it shall return an error
+		// which is totally fine !
+		if err != nil {
+			return
+		}
+
+		if !p.HasFull && !p.HasSome {
+			t.Fatal("parsed the input tho input has no line :)")
+		}
+
+		if p.Some.Avg10 < 0 || p.Some.Avg300 < 0 || p.Some.Avg60 < 0 {
+			t.Fatal("parsed the input tho input contains non-float :)")
+		}
+		for _, l := range []Line{p.Some, p.Full} {
+			for _, v := range []float64{l.Avg10, l.Avg60, l.Avg300} {
+				if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
+					t.Fatalf("accepted invalid average %v from input %q", v, a)
+				}
+			}
+		}
+	})
 }
