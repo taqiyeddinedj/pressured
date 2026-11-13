@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 )
@@ -90,21 +91,21 @@ func parseLine(line string) (string, Line, error) {
 
 		switch key {
 		case "avg10":
-			l.Avg10, err = strconv.ParseFloat(value, 64)
+			l.Avg10, err = parseAvg(value)
 			if err != nil {
 				return "", Line{}, fmt.Errorf("%w: avg10 %q: %v", ErrMalformed, value, err)
 			}
 			seenAvg10 = true
 
 		case "avg60":
-			l.Avg60, err = strconv.ParseFloat(value, 64)
+			l.Avg60, err = parseAvg(value)
 			if err != nil {
 				return "", Line{}, fmt.Errorf("%w: avg60 %q: %v", ErrMalformed, value, err)
 			}
 			seenAvg60 = true
 
 		case "avg300":
-			l.Avg300, err = strconv.ParseFloat(value, 64)
+			l.Avg300, err = parseAvg(value)
 			if err != nil {
 				return "", Line{}, fmt.Errorf("%w: avg300 %q: %v", ErrMalformed, value, err)
 			}
@@ -127,4 +128,18 @@ func parseLine(line string) (string, Line, error) {
 		return "", Line{}, fmt.Errorf("%w: missing a key in %q", ErrMalformed, line)
 	}
 	return kind, l, nil
+}
+
+func parseAvg(value string) (float64, error) {
+	v, err := strconv.ParseFloat(value, 64)
+	if err != nil {
+		return 0, fmt.Errorf("%w: %q is not a number: %v", ErrMalformed, value, err)
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0, fmt.Errorf("%w: %q is not a finite number", ErrMalformed, value)
+	}
+	if v < 0 || v > 100 {
+		return 0, fmt.Errorf("%w: %q is outside 0 to 100", ErrMalformed, value)
+	}
+	return v, nil
 }
