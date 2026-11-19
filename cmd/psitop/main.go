@@ -2,22 +2,25 @@ package main
 
 import (
 	"fmt"
-	"log"
+	//	"log"
 	"os"
+	"time"
 
-	"github.com/taqiyeddinedj/pressured/internal/psi"
+	"github.com/taqiyeddinedj/pressured/internal/cgroup"
+	//"github.com/taqiyeddinedj/pressured/internal/psi"
 )
 
 func main() {
-	filepath := "/sys/fs/cgroup/cpu.pressure"
-	file, err := os.Open(filepath)
+
+	// used by the walkCgroup function
+	cgroupFS := os.DirFS("/sys/fs/cgroup")
+	samples, err := cgroup.Scan(cgroupFS, time.Now)
 	if err != nil {
-		log.Fatal(err)
+		fmt.Printf("Scan have some failures: %v", err)
 	}
-	defer file.Close()
-	p, err := psi.Parse(file)
-	if err != nil {
-		log.Fatal(err)
+
+	fmt.Println("samples:", len(samples))
+	for _, s := range samples {
+		fmt.Printf("%-60s %-7v some total=%d\n", s.Path, s.Resource, s.Pressure.Some.Total)
 	}
-	fmt.Printf("%+v\n", p)
 }
