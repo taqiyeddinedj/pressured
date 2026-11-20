@@ -18,6 +18,19 @@ import (
 
 type Resource int
 
+func (r Resource) String() string {
+	switch r {
+	case CPU:
+		return "cpu"
+	case Memory:
+		return "memory"
+	case IO:
+		return "io"
+	default:
+		return fmt.Sprintf("Resource(%d)", r)
+	}
+}
+
 const (
 	CPU Resource = iota
 	Memory
@@ -29,10 +42,6 @@ type Sample struct {
 	Resource Resource
 	Pressure psi.Pressure
 	At       time.Time
-}
-
-func walk() {
-
 }
 
 func Scan(fsys fs.FS, now func() time.Time) ([]Sample, error) {
@@ -49,6 +58,7 @@ func Scan(fsys fs.FS, now func() time.Time) ([]Sample, error) {
 			return nil // we keep walking traversing the treeeeeee
 		}
 
+		// We are using the file-centric logic
 		if d.IsDir() {
 			return nil
 		}
