@@ -169,6 +169,9 @@ func (t *Tracker) Update(samples []Sample) []Stall {
 	return out
 }
 
+// Scan walks through the given filesystem, using a file-centric logic
+// to only target pressure files, and presssure is read using readPressure.
+// Scan passes the clock (time function) to readPressure to report each file's time acess.
 func Scan(fsys fs.FS, now func() time.Time) ([]Sample, error) {
 	var samples []Sample
 	var errs []error
@@ -219,9 +222,8 @@ func Scan(fsys fs.FS, now func() time.Time) ([]Sample, error) {
 		errs = append(errs, err)
 	}
 
-	// TODO:
-	// a sort of a bug?
-	// waldkir return err and we keep sorting samples ?!
+	// Sort collected samples even if WalkDir stopped early on an error,
+	// so after Scan being called we still receive partial results alongside errors.Join(errs...).
 	slices.SortFunc(samples, func(a, b Sample) int {
 		if c := strings.Compare(a.Path, b.Path); c != 0 {
 			return c
