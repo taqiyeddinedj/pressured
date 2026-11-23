@@ -37,6 +37,7 @@ const (
 	IO
 )
 
+// Sample stores path to the visited resource file, Pressure and the moment it was captured.
 type Sample struct {
 	Path     string
 	Resource Resource
@@ -44,10 +45,135 @@ type Sample struct {
 	At       time.Time
 }
 
+// Stall is the representation of how much one cgroup stalled on one resource during one interval.
+// some and full hold a percentage of calculated total during an interval
+// Interval is calculated at runtime somewhere else by substracting (to - from)
+type Stall struct {
+	Path                     string
+	Resource                 Resource
+	Some, Full               float64
+	Interval                 time.Duration
+	SomeStalled, FullStalled time.Duration
+}
+
+// Tracker is used in a way we can read all pressure file, wait 2 secondes and then read again
+// remembers the last sample of each cgroup and resource, and turns consecutive scans into stalls
+type Tracker struct {
+	last map[key]Sample
+}
+
+type key struct {
+	path string
+	res  Resource
+}
+
+func (s Sample) key() key {
+	return key{
+		path: s.Path,
+		res:  s.Resource,
+	}
+}
+
+/*
+func NewTracker(n int) *Tracker{
+	return &Tracker{
+		prev: make(map[key]Sample),
+	}
+}
+*/
+
+// StallPercent is the math behind percentages. it takes the two total values of last two scan
+// per cgroup file and return the percentage over the intervall
+func StallPercent(prev, curr uint64, from, to time.Time) (float64, error) {
+	if curr < prev {
+		return 0, fmt.Errorf("stall counter decreased: prev (%d) > curr (%d)", prev, curr)
+	}
+	elapsed := to.Sub(from)
+	if elapsed <= 0 {
+		return 0, fmt.Errorf("invald time range: `to` (%s) must be after `from` (%s), got delta %v", to, from, elapsed)
+	}
+	delta := float64(curr - prev)
+	percentage := (delta / (float64(elapsed) / float64(time.Microsecond))) * 100
+
+	if percentage > 100 {
+		percentage = 100
+	}
+	return percentage, nil
+}
+
+func (t *Tracker) Update(samples []Sample) []Stall {
+	// Important note: last is newer than prev.
+
+	if t.last == nil {
+		t.last = make(map[key]Sample, len(samples))
+
+		// filling the tracker with initial samples
+		// only on first Scan()
+		for _, sample := range samples {
+			k := sample.key()
+			t.last[k] = sample
+		}
+		return []Stall{}
+	}
+	// Tracker is now filled on first run by all the scanned samples (cgroup pressures)
+
+	// looping through new samples means we can get new not-yet-stored samples in tracker
+	// tracker can also hold disappeared samples (cgroup pressure file is deleted)
+	// that's why tracker must be updated after each scan
+	next := make(map[key]Sample, len(samples))
+	out := make([]Stall, 0, len(samples))
+
+	for _, sample := range samples {
+		k := sample.key()
+		next[k] = sample // we keep active samples for next scan
+
+		// Look up the previous sample for k (ok is false if this cgroup/resource appeared after the last scan).
+		prev, ok := t.last[k]
+
+		// Save the current sample as the new baseline for the next scan (overwriting the old one, or inserting a new key).
+		// this left here intentionally, because its wrong, and it will keep old cgroup samples as zombies
+		// instead we have a temp tracker called next that pass all new samples to our tracker
+		// t.last[k] = sample
+
+		if !ok {
+			// New pressure file appeared since the last scan
+			continue
+		}
+
+		interval := sample.At.Sub(prev.At)
+
+		percentageFull, err := StallPercent(prev.Pressure.Full.Total, sample.Pressure.Full.Total, prev.At, sample.At)
+		if err != nil {
+			continue
+		}
+		percentageSome, err := StallPercent(prev.Pressure.Some.Total, sample.Pressure.Some.Total, prev.At, sample.At)
+		if err != nil {
+			continue
+		}
+
+		someStalled := time.Duration(sample.Pressure.Some.Total-prev.Pressure.Some.Total) * time.Microsecond
+		fullStalled := time.Duration(sample.Pressure.Full.Total-prev.Pressure.Full.Total) * time.Microsecond
+
+		out = append(out, Stall{
+			Path:        sample.Path,
+			Resource:    sample.Resource,
+			Some:        percentageSome,
+			Full:        percentageFull,
+			SomeStalled: someStalled,
+			FullStalled: fullStalled,
+			Interval:    interval,
+		})
+
+	}
+	t.last = next
+	return out
+}
+
 func Scan(fsys fs.FS, now func() time.Time) ([]Sample, error) {
 	var samples []Sample
 	var errs []error
 
+	// We are using the file-centric logic
 	// Walkdir must check all scenarios manually to correctly open a file.
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 
@@ -58,12 +184,17 @@ func Scan(fsys fs.FS, now func() time.Time) ([]Sample, error) {
 			return nil // we keep walking traversing the treeeeeee
 		}
 
-		// We are using the file-centric logic
 		if d.IsDir() {
 			return nil
 		}
 
-		// p is guaranteed to be a file here
+		// After this if condition, p (filename path) is guaranteed to be a file.
+
+		// the for loop filters files (cpu.procs, cgroups.threads...) and only reads pressure files
+		//
+		// the for loop runs two times in worst case
+		// for example: entry captured by callback function is  io.pressure
+		// since IO is a constant equal to 2, the loop compares if resource is one of the pressure files
 		for r := CPU; r <= IO; r++ {
 			if d.Name() != r.File() {
 				continue
@@ -77,6 +208,7 @@ func Scan(fsys fs.FS, now func() time.Time) ([]Sample, error) {
 				return nil
 			}
 			samples = append(samples, Sample{Path: path.Dir(p), Resource: r, Pressure: pressure, At: at})
+
 			return nil
 		}
 
@@ -87,6 +219,9 @@ func Scan(fsys fs.FS, now func() time.Time) ([]Sample, error) {
 		errs = append(errs, err)
 	}
 
+	// TODO:
+	// a sort of a bug?
+	// waldkir return err and we keep sorting samples ?!
 	slices.SortFunc(samples, func(a, b Sample) int {
 		if c := strings.Compare(a.Path, b.Path); c != 0 {
 			return c
@@ -98,6 +233,7 @@ func Scan(fsys fs.FS, now func() time.Time) ([]Sample, error) {
 	return samples, errors.Join(errs...)
 }
 
+// readPressure
 func readPressure(fsys fs.FS, name string, now func() time.Time) (psi.Pressure, time.Time, error) {
 	f, err := fsys.Open(name)
 	if err != nil {

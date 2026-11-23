@@ -143,9 +143,3 @@ func parseAvg(value string) (float64, error) {
 	}
 	return v, nil
 }
-
-// StallPercent takes the total value of last two scan
-// per cgroup file and return the percentage over the intervall
-func StallPercent() {
-
-}
