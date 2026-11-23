@@ -3,6 +3,7 @@ package cgroup
 import (
 	"errors"
 	"io/fs"
+	"math"
 	"syscall"
 	"testing"
 	"testing/fstest"
@@ -121,4 +122,43 @@ func TestScanGoneFiles(t *testing.T) {
 		})
 	}
 
+}
+
+func TestStallPercent(t *testing.T) {
+	from := time.Date(2026, 11, 20, 14, 58, 20, 0, time.UTC)
+
+	tests := map[string]struct {
+		prev, curr uint64        // totals, in microseconds
+		elapsed    time.Duration // time between the two readings
+		want       float64       // expected percentage
+		wantErr    bool
+	}{
+		"half the time stalled":   {prev: 0, curr: 1_000_000, elapsed: 2 * time.Second, want: 50},
+		"no stall":                {prev: 500, curr: 500, elapsed: 2 * time.Second, want: 0},
+		"interval longer than 2s": {prev: 0, curr: 2_070_000, elapsed: 2070 * time.Millisecond, want: 100},
+		"rounding above 100":      {prev: 0, curr: 2_000_100, elapsed: 2 * time.Second, want: 100},
+		"counter went backwards":  {prev: 1000, curr: 999, elapsed: 2 * time.Second, wantErr: true},
+		"no time passed":          {prev: 0, curr: 100, elapsed: 0, wantErr: true},
+		"less than a microsecond": {prev: 0, curr: 0, elapsed: 500 * time.Nanosecond, want: 0},
+	}
+
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, err := StallPercent(tt.prev, tt.curr, from, from.Add(tt.elapsed))
+
+			if tt.wantErr && err == nil {
+				t.Fatal("expected an error, got nil")
+			}
+			if !tt.wantErr && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if tt.wantErr {
+				return
+			}
+			if math.Abs(got-tt.want) > 1e-9 {
+				t.Errorf("got %f%%, want %f%%", got, tt.want)
+			}
+			t.Logf("Math is mathing: wanted %f, got: %f\n", tt.want, got)
+		})
+	}
 }
