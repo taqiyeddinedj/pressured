@@ -1,3 +1,4 @@
+// Package psi parses Linux pressure stall information (PSI) files.
 package psi
 
 import (
@@ -10,28 +11,22 @@ import (
 	"strings"
 )
 
-func concat(values []string) string {
-	sb := strings.Builder{}
-	for _, value := range values {
-		_, _ = sb.WriteString(value)
-	}
-	return sb.String()
-}
-
+// Line is one line of a pressure file.
 type Line struct {
 	Avg10, Avg60, Avg300 float64
 	Total                uint64
 }
 
+// Pressure is a parsed pressure file: its "some" and "full" lines, and which ones were present.
 type Pressure struct {
 	Some, Full       Line
 	HasSome, HasFull bool
 }
 
+// ErrMalformed is wrapped by every error caused by input that is not a valid pressure file.
 var ErrMalformed = errors.New("psi: malformed pressure data")
 
-// Parse:
-// Reads a pressure file and returns its "some" and "full" lines
+// Parse reads a pressure file and returns its "some" and "full" lines.
 func Parse(r io.Reader) (Pressure, error) {
 	scanner := bufio.NewScanner(r)
 	var p Pressure
@@ -93,28 +88,28 @@ func parseLine(line string) (string, Line, error) {
 		case "avg10":
 			l.Avg10, err = parseAvg(value)
 			if err != nil {
-				return "", Line{}, fmt.Errorf("%w: avg10 %q: %v", ErrMalformed, value, err)
+				return "", Line{}, fmt.Errorf("avg10: %w", err)
 			}
 			seenAvg10 = true
 
 		case "avg60":
 			l.Avg60, err = parseAvg(value)
 			if err != nil {
-				return "", Line{}, fmt.Errorf("%w: avg60 %q: %v", ErrMalformed, value, err)
+				return "", Line{}, fmt.Errorf("avg60: %w", err)
 			}
 			seenAvg60 = true
 
 		case "avg300":
 			l.Avg300, err = parseAvg(value)
 			if err != nil {
-				return "", Line{}, fmt.Errorf("%w: avg300 %q: %v", ErrMalformed, value, err)
+				return "", Line{}, fmt.Errorf("avg300: %w", err)
 			}
 			seenAvg300 = true
 
 		case "total":
 			l.Total, err = strconv.ParseUint(value, 10, 64)
 			if err != nil {
-				return "", Line{}, fmt.Errorf("%w: total %q: %v", ErrMalformed, value, err)
+				return "", Line{}, fmt.Errorf("%w: total %q: %v", ErrMalformed, value, err) //nolint:errorlint
 			}
 			seenTotal = true
 
@@ -133,7 +128,7 @@ func parseLine(line string) (string, Line, error) {
 func parseAvg(value string) (float64, error) {
 	v, err := strconv.ParseFloat(value, 64)
 	if err != nil {
-		return 0, fmt.Errorf("%w: %q is not a number: %v", ErrMalformed, value, err)
+		return 0, fmt.Errorf("%w: %q is not a number: %v", ErrMalformed, value, err) //nolint:errorlint
 	}
 	if math.IsNaN(v) || math.IsInf(v, 0) {
 		return 0, fmt.Errorf("%w: %q is not a finite number", ErrMalformed, value)

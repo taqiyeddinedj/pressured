@@ -1,3 +1,4 @@
+// Package cgroup walks the cgroup v2 tree, reads pressure files and turns readings into stalls.
 package cgroup
 
 import (
@@ -6,7 +7,6 @@ import (
 	"fmt"
 	"io/fs"
 
-	//"os"
 	"path"
 	"slices"
 	"strings"
@@ -16,6 +16,7 @@ import (
 	"github.com/taqiyeddinedj/pressured/internal/psi"
 )
 
+// Resource is one of the three resources PSI measures: CPU, memory and IO.
 type Resource int
 
 func (r Resource) String() string {
@@ -31,6 +32,7 @@ func (r Resource) String() string {
 	}
 }
 
+// Thre three resources used for pressure lookup
 const (
 	CPU Resource = iota
 	Memory
@@ -47,7 +49,7 @@ type Sample struct {
 
 // Stall is the representation of how much one cgroup stalled on one resource during one interval.
 // some and full hold a percentage of calculated total during an interval
-// Interval is calculated at runtime somewhere else by substracting (to - from)
+// Interval is calculated at runtime somewhere else by subtracting (to - from)
 type Stall struct {
 	Path                     string
 	Resource                 Resource
@@ -101,6 +103,7 @@ func StallPercent(prev, curr uint64, from, to time.Time) (float64, error) {
 	return percentage, nil
 }
 
+// Update stores the new samples and return the stalls for each cgroup
 func (t *Tracker) Update(samples []Sample) []Stall {
 	// Important note: last is newer than prev.
 
@@ -241,13 +244,14 @@ func readPressure(fsys fs.FS, name string, now func() time.Time) (psi.Pressure, 
 	if err != nil {
 		return psi.Pressure{}, time.Time{}, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 
 	pressure, err := psi.Parse(f)
 	at := now()
 	return pressure, at, err
 }
 
+// File is used to rerun resources names
 func (r Resource) File() string {
 	switch r {
 	case CPU:

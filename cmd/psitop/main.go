@@ -1,8 +1,8 @@
+// Package main is psitop: a top for cgroup pressure stalls.
 package main
 
 import (
 	"fmt"
-	//	"log"
 	"os"
 	"time"
 
