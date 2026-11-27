@@ -102,13 +102,21 @@ func run(ctx context.Context, cfg config, fsys fs.FS, out io.Writer, now func() 
 
 // redner prints top `int` per resource (CPU, Memory, IO)
 func render(out io.Writer, stalls []cgroup.Stall, top int) {
+	var buf strings.Builder
+
+	// we write the clear sequence to clear temrinal first time and after each print
+	buf.WriteString("\033[H\033[2J")
+
 	for r := cgroup.CPU; r <= cgroup.IO; r++ {
-		fmt.Fprintln(out, strings.ToUpper(r.String()))
+		fmt.Fprintln(&buf, strings.ToUpper(r.String()))
 		for _, s := range topStalls(stalls, r, top) {
-			fmt.Fprintf(out, "%-60s some %6.2f%%  full %6.2f%%\n", s.Path, s.Some, s.Full)
+			fmt.Fprintf(&buf, "%-60s some %6.2f%%  full %6.2f%%\n", s.Path, s.Some, s.Full)
 		}
-		fmt.Fprintln(out)
+		// write every resource to our buffer
+		fmt.Fprintln(&buf)
 	}
+	// flush everything to the os.stdout
+	fmt.Fprint(out, buf.String())
 }
 
 func topStalls(stalls []cgroup.Stall, r cgroup.Resource, top int) []cgroup.Stall {
@@ -122,7 +130,7 @@ func topStalls(stalls []cgroup.Stall, r cgroup.Resource, top int) []cgroup.Stall
 	}
 
 	// sorting: biggest to lowest; if equal sorted by path
-	slices.SortFunc(stalls, func(a, b cgroup.Stall) int {
+	slices.SortFunc(picked, func(a, b cgroup.Stall) int {
 		if c := cmp.Compare(b.Some, a.Some); c != 0 {
 			return c
 		}
