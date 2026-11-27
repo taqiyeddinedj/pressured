@@ -2,59 +2,135 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"flag"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/signal"
+	"slices"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/taqiyeddinedj/pressured/internal/cgroup"
 )
 
+type config struct {
+	Interval time.Duration // int64 but unit is passed by the user
+	Top      int
+	Root     string
+	Once     bool
+}
+
 func main() {
+	cfg := parseFlags()
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	// TODO:
-	// Add flags, change printing
-	run(ctx, 2*time.Microsecond)
+	err := run(ctx, cfg, os.DirFS(cfg.Root), os.Stdout, time.Now)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "psitop:", err)
+		os.Exit(1)
+	}
 }
 
-func run(ctx context.Context, interval time.Duration) {
-	timer := time.NewTimer(interval)
-	defer timer.Stop()
+// parseFlags return flags passed via the CLI.
+func parseFlags() config {
+	var cfg config
+	flag.DurationVar(&cfg.Interval, "interval", 2*time.Second, "time between two scans")
+	flag.IntVar(&cfg.Top, "top", 10, "cgrups shown per resource")
+	flag.StringVar(&cfg.Root, "root", "/sys/fs/cgroup", "cgroup v2 mount point")
+	flag.BoolVar(&cfg.Once, "once", false, "print one measurement and exit")
 
-	// used by the walkCgroup function
-	cgroupFS := os.DirFS("/sys/fs/cgroup")
+	flag.Usage = func() {
+		fmt.Fprintf(flag.CommandLine.Output(), "psitop shows which cgroups are stalled on CPU, memory and IO.\n\n")
+		fmt.Fprintf(flag.CommandLine.Output(), "Usage: psitop [flags]\n\nFlags:\n")
+		flag.PrintDefaults()
+	}
+
+	flag.Parse()
+
+	return cfg
+}
+
+// run scans the cgroup tree in fsys every cfg.Interval and prints the most
+// stalled cgroups for each resource to out. The first scan only sets a
+// baseline, so the first table appears after one interval. Scan errors are
+// reported on stderr and do not stop the loop. run returns nil when ctx is
+// cancelled or after the first table when cfg.Once is set.
+func run(ctx context.Context, cfg config, fsys fs.FS, out io.Writer, now func() time.Time) error {
 	var tr cgroup.Tracker
-	var round int
+
+	// Baseline: the first reading only fills the Tracker, so the first
+	// round in the loop already has something to compare with.
+	samples, err := cgroup.Scan(fsys, now)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "scan: %v\n", err)
+	}
+	tr.Update(samples)
+
+	timer := time.NewTimer(cfg.Interval)
+	defer timer.Stop()
 
 	for {
 		select {
-		case sig := <-ctx.Done():
-			fmt.Println("\nReceived Signal:", sig)
-			return
+		case <-ctx.Done():
+			//fmt.Fprintln(out, "\nReceived Signal:", sig)
+			return nil
 
 		case <-timer.C:
-			samples, err := cgroup.Scan(cgroupFS, time.Now)
+			samples, err := cgroup.Scan(fsys, now)
 			if err != nil {
-				fmt.Printf("Scan have some failures: %v", err)
+				fmt.Fprintf(out, "Scan have some failures: %v", err)
 			}
-
 			stalls := tr.Update(samples)
-			fmt.Printf("round %d: %d samples, %d stalls\n", round, len(samples), len(stalls))
 
-			for _, s := range stalls {
-				if s.Some > 0 {
-					fmt.Printf("%-60s %-7v some %6.2f%% (%v)  full %6.2f%% (%v)  over %v\n",
-						s.Path, s.Resource, s.Some, s.SomeStalled, s.Full, s.FullStalled, s.Interval)
-				}
+			render(out, stalls, cfg.Top)
+
+			if cfg.Once {
+				return nil
 			}
-			round++
-
-			timer.Reset(2 * time.Second)
+			timer.Reset(cfg.Interval)
 		}
 
 	}
+}
+
+// redner prints top `int` per resource (CPU, Memory, IO)
+func render(out io.Writer, stalls []cgroup.Stall, top int) {
+	for r := cgroup.CPU; r <= cgroup.IO; r++ {
+		fmt.Fprintln(out, strings.ToUpper(r.String()))
+		for _, s := range topStalls(stalls, r, top) {
+			fmt.Fprintf(out, "%-60s some %6.2f%%  full %6.2f%%\n", s.Path, s.Some, s.Full)
+		}
+		fmt.Fprintln(out)
+	}
+}
+
+func topStalls(stalls []cgroup.Stall, r cgroup.Resource, top int) []cgroup.Stall {
+	var picked []cgroup.Stall
+
+	// we keep only the stall of the chosen resource
+	for _, stall := range stalls {
+		if stall.Resource == r {
+			picked = append(picked, stall)
+		}
+	}
+
+	// sorting: biggest to lowest; if equal sorted by path
+	slices.SortFunc(stalls, func(a, b cgroup.Stall) int {
+		if c := cmp.Compare(b.Some, a.Some); c != 0 {
+			return c
+		}
+		return strings.Compare(a.Path, b.Path)
+	})
+
+	if len(picked) > top {
+		picked = picked[:top]
+	}
+	return picked
 }

@@ -227,6 +227,9 @@ func Scan(fsys fs.FS, now func() time.Time) ([]Sample, error) {
 
 	// Sort collected samples even if WalkDir stopped early on an error,
 	// so after Scan being called we still receive partial results alongside errors.Join(errs...).
+
+	// the order of scan samples is not needed at all (only one test depends on it)
+	// i will remove it later on, lefted her for benchmark test later on.
 	slices.SortFunc(samples, func(a, b Sample) int {
 		if c := strings.Compare(a.Path, b.Path); c != 0 {
 			return c
