@@ -10,20 +10,31 @@ import (
 	"io/fs"
 	"os"
 	"os/signal"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
+	"text/tabwriter"
 	"time"
 
 	"github.com/taqiyeddinedj/pressured/internal/cgroup"
 )
 
 type config struct {
-	Interval time.Duration // int64 but unit is passed by the user
-	Top      int
-	Root     string
-	Once     bool
+	Interval time.Duration // time between two scans, like 2s or 500ms
+	Top      int           // how many cgroups to show per resource
+	Root     string        // the cgroup v2 tree to scan
+	Once     bool          // measure one interval, print, and exit
 }
+
+// used by shorPath and passed down to render to avoid path very long in terminal
+var (
+	// containerID matches the 64-character hex IDs of Docker and containerd containers.
+	containerID = regexp.MustCompile(`[0-9a-f]{64}`)
+	// podUID matches a pod UID in a cgroup name: the usual form with underscores,
+	// or the 32 characters of a static pod.
+	podUID = regexp.MustCompile(`[0-9a-f]{8}(_[0-9a-f]{4}){3}_[0-9a-f]{12}|[0-9a-f]{32}`)
+)
 
 func main() {
 	cfg := parseFlags()
@@ -38,11 +49,11 @@ func main() {
 	}
 }
 
-// parseFlags return flags passed via the CLI.
+// parseFlags returns the settings read from the command-line flags.
 func parseFlags() config {
 	var cfg config
 	flag.DurationVar(&cfg.Interval, "interval", 2*time.Second, "time between two scans")
-	flag.IntVar(&cfg.Top, "top", 10, "cgrups shown per resource")
+	flag.IntVar(&cfg.Top, "top", 10, "cgroups shown per resource")
 	flag.StringVar(&cfg.Root, "root", "/sys/fs/cgroup", "cgroup v2 mount point")
 	flag.BoolVar(&cfg.Once, "once", false, "print one measurement and exit")
 
@@ -63,13 +74,21 @@ func parseFlags() config {
 // reported on stderr and do not stop the loop. run returns nil when ctx is
 // cancelled or after the first table when cfg.Once is set.
 func run(ctx context.Context, cfg config, fsys fs.FS, out io.Writer, now func() time.Time) error {
+	if cfg.Top < 1 {
+		return fmt.Errorf("-top must be at least 1, got %d", cfg.Top)
+	}
+
+	if cfg.Interval <= 0 {
+		return fmt.Errorf("-interval must be positive, got %v", cfg.Interval)
+	}
+
 	var tr cgroup.Tracker
 
 	// Baseline: the first reading only fills the Tracker, so the first
 	// round in the loop already has something to compare with.
 	samples, err := cgroup.Scan(fsys, now)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "scan: %v\n", err)
+		fmt.Fprintf(os.Stderr, "scan: %v", err)
 	}
 	tr.Update(samples)
 
@@ -79,17 +98,17 @@ func run(ctx context.Context, cfg config, fsys fs.FS, out io.Writer, now func() 
 	for {
 		select {
 		case <-ctx.Done():
-			//fmt.Fprintln(out, "\nReceived Signal:", sig)
 			return nil
 
 		case <-timer.C:
 			samples, err := cgroup.Scan(fsys, now)
 			if err != nil {
-				fmt.Fprintf(out, "Scan have some failures: %v", err)
+				fmt.Fprintf(os.Stderr, "Scan have some failures: %v", err)
 			}
 			stalls := tr.Update(samples)
 
-			render(out, stalls, cfg.Top)
+			// render but do not clear if cfg.Once == true
+			render(out, stalls, cfg.Top, !cfg.Once)
 
 			if cfg.Once {
 				return nil
@@ -100,25 +119,34 @@ func run(ctx context.Context, cfg config, fsys fs.FS, out io.Writer, now func() 
 	}
 }
 
-// redner prints top `int` per resource (CPU, Memory, IO)
-func render(out io.Writer, stalls []cgroup.Stall, top int) {
+// render prints the top stalled cgroups for each resource (CPU, memory, IO) to out.
+// If clearScreen is true, it clears the terminal first.
+func render(out io.Writer, stalls []cgroup.Stall, top int, clearScreen bool) {
 	var buf strings.Builder
 
-	// we write the clear sequence to clear temrinal first time and after each print
-	buf.WriteString("\033[H\033[2J")
-
-	for r := cgroup.CPU; r <= cgroup.IO; r++ {
-		fmt.Fprintln(&buf, strings.ToUpper(r.String()))
-		for _, s := range topStalls(stalls, r, top) {
-			fmt.Fprintf(&buf, "%-60s some %6.2f%%  full %6.2f%%\n", s.Path, s.Some, s.Full)
-		}
-		// write every resource to our buffer
-		fmt.Fprintln(&buf)
+	// we clear olny if we are looping, to avoid clearing when once flag is used
+	if clearScreen {
+		// we write the clear sequence to clear temrinal first time and after each print
+		buf.WriteString("\033[H\033[2J")
 	}
-	// flush everything to the os.stdout
+
+	tw := tabwriter.NewWriter(&buf, 0, 0, 2, ' ', 0)
+	for r := cgroup.CPU; r <= cgroup.IO; r++ {
+		fmt.Fprintln(tw, strings.ToUpper(r.String()))
+		fmt.Fprintln(tw, "SOME\tFULL\tCGROUP")
+		for _, s := range topStalls(stalls, r, top) {
+			fmt.Fprintf(tw, "%6.2f%%\t%6.2f%%\t%s\n", s.Some, s.Full, shortPath(s.Path))
+		}
+		fmt.Fprintln(tw)
+	}
+
+	tw.Flush() // compute the widths and write the aligned table into buf
+	// one write, so the terminal gets the whole table at once (no flicker)
 	fmt.Fprint(out, buf.String())
 }
 
+// topStalls returns the top most stalled cgroups for resource r,
+// sorted from most to least stalled, ties broken by path.
 func topStalls(stalls []cgroup.Stall, r cgroup.Resource, top int) []cgroup.Stall {
 	var picked []cgroup.Stall
 
@@ -141,4 +169,12 @@ func topStalls(stalls []cgroup.Stall, r cgroup.Resource, top int) []cgroup.Stall
 		picked = picked[:top]
 	}
 	return picked
+}
+
+// shortPath shortens the IDs in a cgroup path for display: container IDs keep
+// their first 12 characters and pod UIDs their first 8.
+func shortPath(p string) string {
+	p = containerID.ReplaceAllStringFunc(p, func(id string) string { return id[:12] })
+	p = podUID.ReplaceAllStringFunc(p, func(id string) string { return id[:8] })
+	return p
 }
