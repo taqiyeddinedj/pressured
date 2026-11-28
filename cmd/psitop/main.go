@@ -134,7 +134,7 @@ func render(out io.Writer, stalls []cgroup.Stall, top int, clearScreen bool) {
 	for r := cgroup.CPU; r <= cgroup.IO; r++ {
 		fmt.Fprintln(tw, strings.ToUpper(r.String()))
 		fmt.Fprintln(tw, "SOME\tFULL\tCGROUP")
-		for _, s := range topStalls(stalls, r, top) {
+		for _, s := range TopStalls(stalls, r, top) {
 			fmt.Fprintf(tw, "%6.2f%%\t%6.2f%%\t%s\n", s.Some, s.Full, shortPath(s.Path))
 		}
 		fmt.Fprintln(tw)
@@ -147,7 +147,7 @@ func render(out io.Writer, stalls []cgroup.Stall, top int, clearScreen bool) {
 
 // topStalls returns the top most stalled cgroups for resource r,
 // sorted from most to least stalled, ties broken by path.
-func topStalls(stalls []cgroup.Stall, r cgroup.Resource, top int) []cgroup.Stall {
+func TopStalls(stalls []cgroup.Stall, r cgroup.Resource, top int) []cgroup.Stall {
 	var picked []cgroup.Stall
 
 	// we keep only the stall of the chosen resource
