@@ -34,7 +34,7 @@ func TestScan(t *testing.T) {
 	fixed := time.Date(2026, 11, 20, 14, 58, 22, 20, time.UTC)
 	// never knew we need to mock time
 	fakeNow := func() time.Time { return fixed }
-	scanner := NewScanner(mockFS)
+	scanner := NewScanner(mockFS, 5)
 	samples, err := scanner.Scan(fakeNow)
 	if err == nil {
 		t.Fatal("expected an error for b.service, got nil")
@@ -96,7 +96,7 @@ func TestScanGoneFiles(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			fsys := goneFS{FS: clean, gone: "a.service/io.pressure", err: tt.err}
-			scanner := NewScanner(fsys)
+			scanner := NewScanner(fsys, 5)
 			samples, err := scanner.Scan(fakeNow)
 
 			// gone() reports an error related to permission
@@ -166,14 +166,20 @@ func TestStallPercent(t *testing.T) {
 func BenchmarkScan(b *testing.B) {
 	fsys := os.DirFS("/sys/fs/cgroup")
 
-	b.Run("same scanner reused every time", func(b *testing.B) {
-		scanner := NewScanner(fsys)
-		defer scanner.Close()
-		scanner.Scan(time.Now) // warmup, reader are registred
+	bench := func(b *testing.B, discoverEvery int) {
+		s := NewScanner(fsys, discoverEvery)
+		defer s.Close()
+		_, _ = s.Scan(time.Now) // warm-up: the first scan always walks and opens every reader
+		var n int
 		b.ReportAllocs()
 		for b.Loop() {
-			_, _ = scanner.Scan(time.Now)
+			samples, _ := s.Scan(time.Now)
+			n = len(samples)
 		}
+		b.ReportMetric(float64(n), "samples/op")
+	}
 
-	})
+	b.Run("walk every scan", func(b *testing.B) { bench(b, 1) })
+	b.Run("walk every 5 scans", func(b *testing.B) { bench(b, 5) })
+	b.Run("reread only", func(b *testing.B) { bench(b, math.MaxInt) })
 }

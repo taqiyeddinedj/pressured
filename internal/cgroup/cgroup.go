@@ -16,14 +16,30 @@ import (
 	"github.com/taqiyeddinedj/pressured/internal/psi"
 )
 
-type Scanner struct {
-	fsys    fs.FS
-	readers map[string]*psi.FileReader
+// entry is an open pressure file, it contains it's reader, the path to it and the resource it represents
+type entry struct {
+	reader *psi.FileReader
+	dir    string // the cgroup path, what goes into Sample.Path
+	res    Resource
 }
 
-// returns a new scanner
-func NewScanner(fsys fs.FS) *Scanner {
-	return &Scanner{fsys: fsys, readers: make(map[string]*psi.FileReader)}
+// Scanner reads every pressure file under fsys. It keeps each file open
+// between scans, and walks the tree only every discoverEvery scans.
+type Scanner struct {
+	fsys          fs.FS
+	readers       map[string]entry
+	discoverEvery int // used to discover first scan and N scan
+	round         int
+}
+
+// NewScanner returns a Scanner for the cgroup tree in fsys. It walks the
+// tree on its first scan and then once every discoverEvery scans
+// (values below 1 mean every scan).
+func NewScanner(fsys fs.FS, discoverEvery int) *Scanner {
+	if discoverEvery < 1 {
+		discoverEvery = 1
+	}
+	return &Scanner{fsys: fsys, readers: make(map[string]entry), discoverEvery: discoverEvery}
 }
 
 // Resource is one of the three resources PSI measures: CPU, memory and IO.
@@ -104,19 +120,6 @@ func StallPercent(prev, curr uint64, from, to time.Time) (float64, error) {
 func (t *Tracker) Update(samples []Sample) []Stall {
 	// Important note: last is newer than prev.
 
-	if t.last == nil {
-		t.last = make(map[key]Sample, len(samples))
-
-		// filling the tracker with initial samples
-		// only on first Scan()
-		for _, sample := range samples {
-			k := sample.key()
-			t.last[k] = sample
-		}
-		return []Stall{}
-	}
-	// Tracker is now filled on first run by all the scanned samples (cgroup pressures)
-
 	// looping through new samples means we can get new not-yet-stored samples in tracker
 	// tracker can also hold disappeared samples (cgroup pressure file is deleted)
 	// that's why tracker must be updated after each scan
@@ -136,7 +139,7 @@ func (t *Tracker) Update(samples []Sample) []Stall {
 		// t.last[k] = sample
 
 		if !ok {
-			// New pressure file appeared since the last scan
+			// New pressure file appeared since the last scan, skip to the next sample
 			continue
 		}
 
@@ -169,16 +172,31 @@ func (t *Tracker) Update(samples []Sample) []Stall {
 	return out
 }
 
-// Scan walks through the given filesystem, using a file-centric logic
-// to only target pressure files, and presssure is read using readPressure.
-// Scan passes the clock (time function) to readPressure to report each file's time acess.
+// Scan reads the pressure files of every cgroup. Every discoverEvery scans,
+// including the first, it walks the tree to find cgroups that appeared or
+// disappeared, otherwise it only rereads the files already open.
 func (s *Scanner) Scan(now func() time.Time) ([]Sample, error) {
-	var samples []Sample
+	defer func() {
+		s.round++
+	}()
+
+	if s.round%s.discoverEvery == 0 { // first scan and N scan
+		return s.discover(now)
+	}
+
+	return s.reread(now)
+}
+
+// Discover walks through the given filesystem, using a file-centric logic
+// to only target pressure files, and presssure is read using ReadPressure.
+// Disocover passes the clock (time function) to readPressure to report each file's time acess.
+func (s *Scanner) discover(now func() time.Time) ([]Sample, error) {
+	samples := make([]Sample, 0, len(s.readers))
 	var errs []error
 
 	// next stores readers used this round
 	// next is needed also to close readers not anymore inside the readers (cgroup file are gone)
-	next := make(map[string]*psi.FileReader)
+	next := make(map[string]entry, len(s.readers))
 
 	// We are using the file-centric logic
 	// Walkdir must check all scenarios manually to correctly open a file.
@@ -196,10 +214,6 @@ func (s *Scanner) Scan(now func() time.Time) ([]Sample, error) {
 		}
 
 		// After this if condition, p (filename path) is guaranteed to be a file.
-
-		// the for loop filters files (cpu.procs, cgroups.threads...) and only reads pressure files
-		//
-		// the for loop runs two times in worst case
 		// for example: entry captured by callback function is  io.pressure
 		// since IO is a constant equal to 2, the loop compares if resource is one of the pressure files
 		for r := CPU; r <= IO; r++ {
@@ -225,8 +239,8 @@ func (s *Scanner) Scan(now func() time.Time) ([]Sample, error) {
 				return nil // skip the file
 			}
 
-			// at this point pressure exists and we can save the reader
-			next[p] = reader
+			// at this point pressure is constructed and we can save the reader
+			next[p] = entry{reader: reader, dir: path.Dir(p), res: r}
 			samples = append(samples, Sample{Path: path.Dir(p), Resource: r, Pressure: pressure, At: at})
 			return nil
 		}
@@ -236,24 +250,19 @@ func (s *Scanner) Scan(now func() time.Time) ([]Sample, error) {
 	if walkErr != nil {
 		errs = append(errs, walkErr)
 	}
-	// now i close the readers:
-	//
-	// VERY IMPORTANT !!!
-	//
-	// only non-seen readers are closed, so another func called by scanner
-	// closes the rest of readers
-	for p, reader := range s.readers {
+
+	// readers not seen this round are closed,
+	// and the rest stay open until the next scan, or until Close
+	for p, r := range s.readers {
 		if _, seen := next[p]; !seen {
-			_ = reader.Close()
+			_ = r.reader.Close()
 		}
 	}
 	s.readers = next
 
-	// Sort collected samples even if WalkDir stopped early on an error,
-	// so after Scan being called we still receive partial results alongside errors.Join(errs...).
+	// Sort by path, then resource, so the result has the same order every time,
+	// whatever order the walk or the map gave us.
 
-	// the order of scan samples is not needed at all (only one test depends on it)
-	// i will remove it later on, lefted her for benchmark test later on.
 	slices.SortFunc(samples, func(a, b Sample) int {
 		if c := strings.Compare(a.Path, b.Path); c != 0 {
 			return c
@@ -263,6 +272,82 @@ func (s *Scanner) Scan(now func() time.Time) ([]Sample, error) {
 		return cmp.Compare(a.Resource, b.Resource)
 	})
 	return samples, errors.Join(errs...)
+}
+
+// reread reads every open pressure file again, without walking the tree.
+// Readers whose file has disappeared are closed and forgotten.
+func (s *Scanner) reread(now func() time.Time) ([]Sample, error) {
+	samples := make([]Sample, 0, len(s.readers))
+
+	var errs []error
+	for p, e := range s.readers {
+		pressure, err := e.reader.ReadPressure()
+		at := now()
+		if err != nil {
+			_ = e.reader.Close()
+			delete(s.readers, p)
+			if !gone(err) {
+				errs = append(errs, fmt.Errorf("%s: %w", p, err))
+			}
+			continue
+		}
+		samples = append(samples, Sample{Path: e.dir, Resource: e.res, Pressure: pressure, At: at})
+	}
+	slices.SortFunc(samples, func(a, b Sample) int {
+		if c := strings.Compare(a.Path, b.Path); c != 0 {
+			return c
+		}
+
+		// If both sample have path equal, order based on Resource (CPU, Memory, IO)
+		return cmp.Compare(a.Resource, b.Resource)
+	})
+
+	return samples, errors.Join(errs...)
+}
+
+// reader returns the open reader for p, opening the file the first time it is seen.
+func (s *Scanner) reader(p string) (*psi.FileReader, error) {
+	// if reader exists already insde the map of readers, return it
+	if r, ok := s.readers[p]; ok {
+		return r.reader, nil
+	}
+	file, err := s.fsys.Open(p)
+	if err != nil {
+		return nil, err
+	}
+	r, err := psi.NewFileReader(file)
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return r, nil
+}
+
+// Close closes every open reader. Call it when the Scanner is no longer needed.
+func (s *Scanner) Close() {
+	for _, r := range s.readers {
+		_ = r.reader.Close()
+	}
+	s.readers = nil
+}
+
+// gone report whether err means the file or cgroup is no longer exist.
+func gone(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENODEV)
+}
+
+// String return the resource's name like "io"
+func (r Resource) String() string {
+	switch r {
+	case CPU:
+		return "cpu"
+	case Memory:
+		return "memory"
+	case IO:
+		return "io"
+	default:
+		return fmt.Sprintf("Resource(%d)", r)
+	}
 }
 
 // File is used to rerun resources names
@@ -276,51 +361,5 @@ func (r Resource) File() string {
 		return "io.pressure"
 	default:
 		return ""
-	}
-}
-
-// reader returns the open reader for p, opening the file the first time it is seen.
-func (s *Scanner) reader(p string) (*psi.FileReader, error) {
-	// if reader exists already insde the map of readers, return it
-	if r, ok := s.readers[p]; ok {
-		return r, nil
-	}
-
-	file, err := s.fsys.Open(p)
-	if err != nil {
-		return nil, err
-	}
-
-	r, err := psi.NewFileReader(file)
-	if err != nil {
-		_ = file.Close()
-		return nil, err
-	}
-	return r, nil
-}
-
-// Close closes every open reader. Call it when the Scanner is no longer needed.
-func (s *Scanner) Close() {
-	for _, r := range s.readers {
-		_ = r.Close()
-	}
-	s.readers = nil
-}
-
-// gone report whether err means the file or cgroup is no longer exist.
-func gone(err error) bool {
-	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENODEV)
-}
-
-func (r Resource) String() string {
-	switch r {
-	case CPU:
-		return "cpu"
-	case Memory:
-		return "memory"
-	case IO:
-		return "io"
-	default:
-		return fmt.Sprintf("Resource(%d)", r)
 	}
 }

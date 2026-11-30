@@ -45,7 +45,7 @@ func TestTopStalls(t *testing.T) {
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			got := TopStalls(tt.stalls, tt.r, tt.top)
+			got := topStalls(tt.stalls, tt.r, tt.top)
 
 			if !slices.Equal(got, tt.want) {
 				t.Errorf("TopStalls() = %+v, want %+v", got, tt.want)
