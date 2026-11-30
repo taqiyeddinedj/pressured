@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-
 	"path"
+
 	"slices"
 	"strings"
 	"syscall"
@@ -16,21 +16,18 @@ import (
 	"github.com/taqiyeddinedj/pressured/internal/psi"
 )
 
+type Scanner struct {
+	fsys    fs.FS
+	readers map[string]*psi.FileReader
+}
+
+// returns a new scanner
+func NewScanner(fsys fs.FS) *Scanner {
+	return &Scanner{fsys: fsys, readers: make(map[string]*psi.FileReader)}
+}
+
 // Resource is one of the three resources PSI measures: CPU, memory and IO.
 type Resource int
-
-func (r Resource) String() string {
-	switch r {
-	case CPU:
-		return "cpu"
-	case Memory:
-		return "memory"
-	case IO:
-		return "io"
-	default:
-		return fmt.Sprintf("Resource(%d)", r)
-	}
-}
 
 // Thre three resources used for pressure lookup
 const (
@@ -175,13 +172,17 @@ func (t *Tracker) Update(samples []Sample) []Stall {
 // Scan walks through the given filesystem, using a file-centric logic
 // to only target pressure files, and presssure is read using readPressure.
 // Scan passes the clock (time function) to readPressure to report each file's time acess.
-func Scan(fsys fs.FS, now func() time.Time) ([]Sample, error) {
+func (s *Scanner) Scan(now func() time.Time) ([]Sample, error) {
 	var samples []Sample
 	var errs []error
 
+	// next stores readers used this round
+	// next is needed also to close readers not anymore inside the readers (cgroup file are gone)
+	next := make(map[string]*psi.FileReader)
+
 	// We are using the file-centric logic
 	// Walkdir must check all scenarios manually to correctly open a file.
-	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
+	walkErr := fs.WalkDir(s.fsys, ".", func(p string, d fs.DirEntry, err error) error {
 
 		if err != nil {
 			if !gone(err) {
@@ -206,24 +207,47 @@ func Scan(fsys fs.FS, now func() time.Time) ([]Sample, error) {
 				continue
 			}
 
-			pressure, at, err := readPressure(fsys, p, now)
+			reader, err := s.reader(p)
 			if err != nil {
 				if !gone(err) {
 					errs = append(errs, fmt.Errorf("%s: %w", p, err))
 				}
 				return nil
 			}
-			samples = append(samples, Sample{Path: path.Dir(p), Resource: r, Pressure: pressure, At: at})
+			pressure, err := reader.ReadPressure()
+			at := now()
+			if err != nil {
+				_ = reader.Close()
+				delete(s.readers, p)
+				if !gone(err) {
+					errs = append(errs, fmt.Errorf("%s: %w", p, err))
+				}
+				return nil // skip the file
+			}
 
+			// at this point pressure exists and we can save the reader
+			next[p] = reader
+			samples = append(samples, Sample{Path: path.Dir(p), Resource: r, Pressure: pressure, At: at})
 			return nil
 		}
-
-		return nil
+		return nil // move to the next directory
 
 	})
-	if err != nil {
-		errs = append(errs, err)
+	if walkErr != nil {
+		errs = append(errs, walkErr)
 	}
+	// now i close the readers:
+	//
+	// VERY IMPORTANT !!!
+	//
+	// only non-seen readers are closed, so another func called by scanner
+	// closes the rest of readers
+	for p, reader := range s.readers {
+		if _, seen := next[p]; !seen {
+			_ = reader.Close()
+		}
+	}
+	s.readers = next
 
 	// Sort collected samples even if WalkDir stopped early on an error,
 	// so after Scan being called we still receive partial results alongside errors.Join(errs...).
@@ -241,19 +265,6 @@ func Scan(fsys fs.FS, now func() time.Time) ([]Sample, error) {
 	return samples, errors.Join(errs...)
 }
 
-// readPressure
-func readPressure(fsys fs.FS, name string, now func() time.Time) (psi.Pressure, time.Time, error) {
-	f, err := fsys.Open(name)
-	if err != nil {
-		return psi.Pressure{}, time.Time{}, err
-	}
-	defer func() { _ = f.Close() }()
-
-	pressure, err := psi.Parse(f)
-	at := now()
-	return pressure, at, err
-}
-
 // File is used to rerun resources names
 func (r Resource) File() string {
 	switch r {
@@ -268,7 +279,48 @@ func (r Resource) File() string {
 	}
 }
 
+// reader returns the open reader for p, opening the file the first time it is seen.
+func (s *Scanner) reader(p string) (*psi.FileReader, error) {
+	// if reader exists already insde the map of readers, return it
+	if r, ok := s.readers[p]; ok {
+		return r, nil
+	}
+
+	file, err := s.fsys.Open(p)
+	if err != nil {
+		return nil, err
+	}
+
+	r, err := psi.NewFileReader(file)
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	return r, nil
+}
+
+// Close closes every open reader. Call it when the Scanner is no longer needed.
+func (s *Scanner) Close() {
+	for _, r := range s.readers {
+		_ = r.Close()
+	}
+	s.readers = nil
+}
+
 // gone report whether err means the file or cgroup is no longer exist.
 func gone(err error) bool {
 	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENODEV)
+}
+
+func (r Resource) String() string {
+	switch r {
+	case CPU:
+		return "cpu"
+	case Memory:
+		return "memory"
+	case IO:
+		return "io"
+	default:
+		return fmt.Sprintf("Resource(%d)", r)
+	}
 }

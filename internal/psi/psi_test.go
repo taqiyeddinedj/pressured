@@ -3,6 +3,7 @@ package psi
 import (
 	"errors"
 	"math"
+	"os"
 	"strings"
 	"testing"
 )
@@ -119,4 +120,46 @@ func FuzzParse(f *testing.F) {
 			}
 		}
 	})
+}
+
+func BenchmarkParse(b *testing.B) {
+	input := "some avg10=0.02 avg60=0.21 avg300=0.07 total=76985983\n" +
+		"full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n"
+	reader := strings.NewReader(input)
+
+	for b.Loop() {
+		reader.Reset(input)
+		Parse(reader)
+	}
+}
+
+var benchInput = []byte("some avg10=1.53 avg60=0.87 avg300=0.21 total=58761459\n" +
+	"full avg10=0.00 avg60=0.13 avg300=0.04 total=8723454\n")
+
+func BenchmarkParseBytes(b *testing.B) {
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := parseBytes(benchInput); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
+
+func BenchmarkFileReader(b *testing.B) {
+	f, err := os.Open("/proc/pressure/cpu")
+	if err != nil {
+		b.Skip("no /proc/pressure/cpu on this machine")
+	}
+	r, err := NewFileReader(f)
+	if err != nil {
+		b.Fatal(err)
+	}
+	defer r.Close()
+
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := r.ReadPressure(); err != nil {
+			b.Fatal(err)
+		}
+	}
 }

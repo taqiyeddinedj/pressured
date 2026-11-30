@@ -83,10 +83,12 @@ func run(ctx context.Context, cfg config, fsys fs.FS, out io.Writer, now func() 
 	}
 
 	var tr cgroup.Tracker
+	scanner := cgroup.NewScanner(fsys)
+	defer scanner.Close()
 
 	// Baseline: the first reading only fills the Tracker, so the first
 	// round in the loop already has something to compare with.
-	samples, err := cgroup.Scan(fsys, now)
+	samples, err := scanner.Scan(now)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "scan: %v", err)
 	}
@@ -101,7 +103,7 @@ func run(ctx context.Context, cfg config, fsys fs.FS, out io.Writer, now func() 
 			return nil
 
 		case <-timer.C:
-			samples, err := cgroup.Scan(fsys, now)
+			samples, err := scanner.Scan(now)
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "Scan have some failures: %v", err)
 			}

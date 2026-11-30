@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io/fs"
 	"math"
+	"os"
 	"syscall"
 	"testing"
 	"testing/fstest"
@@ -33,8 +34,8 @@ func TestScan(t *testing.T) {
 	fixed := time.Date(2026, 11, 20, 14, 58, 22, 20, time.UTC)
 	// never knew we need to mock time
 	fakeNow := func() time.Time { return fixed }
-
-	samples, err := Scan(mockFS, fakeNow)
+	scanner := NewScanner(mockFS)
+	samples, err := scanner.Scan(fakeNow)
 	if err == nil {
 		t.Fatal("expected an error for b.service, got nil")
 	}
@@ -79,7 +80,6 @@ func TestScanGoneFiles(t *testing.T) {
 		"a.service/memory.pressure": {Data: []byte(okFile)},
 		"a.service/io.pressure":     {Data: []byte(okFile)},
 	}
-
 	fixed := time.Date(2026, 11, 20, 14, 58, 22, 20, time.UTC)
 	// never knew we need to mock time
 	fakeNow := func() time.Time { return fixed }
@@ -96,8 +96,8 @@ func TestScanGoneFiles(t *testing.T) {
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
 			fsys := goneFS{FS: clean, gone: "a.service/io.pressure", err: tt.err}
-
-			samples, err := Scan(fsys, fakeNow)
+			scanner := NewScanner(fsys)
+			samples, err := scanner.Scan(fakeNow)
 
 			// gone() reports an error related to permission
 			// error not received and expected one is a failed test
@@ -161,4 +161,19 @@ func TestStallPercent(t *testing.T) {
 			t.Logf("Math is mathing: wanted %f, got: %f\n", tt.want, got)
 		})
 	}
+}
+
+func BenchmarkScan(b *testing.B) {
+	fsys := os.DirFS("/sys/fs/cgroup")
+
+	b.Run("same scanner reused every time", func(b *testing.B) {
+		scanner := NewScanner(fsys)
+		defer scanner.Close()
+		scanner.Scan(time.Now) // warmup, reader are registred
+		b.ReportAllocs()
+		for b.Loop() {
+			_, _ = scanner.Scan(time.Now)
+		}
+
+	})
 }
