@@ -24,7 +24,6 @@ Linux with cgroup v2 and PSI enabled (kernel 4.20 or newer). Check with:
 
 ## Example
 
-```
 ❯ ./stalltop -once -top 3
 CPU
 SOME     FULL     CGROUP
@@ -43,7 +42,6 @@ SOME     FULL     CGROUP
   0.06%    0.06%  system.slice/docker-a16429b0e77b.scope/kubelet.slice/kubelet-kubepods.slice/kubelet-kubepods-burstable.slice/kubelet-kubepods-burstable-pod30dda1e9.slice
   0.04%    0.04%  .
   0.03%    0.03%  user.slice/user-1000.slice/user@1000.service/app.slice
-```
 
 ## Reading the output
 
