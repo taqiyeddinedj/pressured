@@ -1,4 +1,4 @@
-// Package main is psitop: a top for cgroup pressure stalls.
+// Package main is stalltop: a top for cgroup pressure stalls.
 package main
 
 import (
@@ -46,7 +46,8 @@ func main() {
 
 	err := run(ctx, cfg, os.DirFS(cfg.Root), os.Stdout, time.Now)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "psitop:", err)
+		stop() // so defer stop() can run when shutting the program
+		fmt.Fprintln(os.Stderr, "stalltop:", err)
 		os.Exit(1)
 	}
 }
@@ -61,8 +62,8 @@ func parseFlags() config {
 	flag.IntVar(&cfg.DiscoverEvery, "discover-every", 5, "walk the cgroup tree once every this many scans")
 
 	flag.Usage = func() {
-		fmt.Fprintf(flag.CommandLine.Output(), "psitop shows which cgroups are stalled on CPU, memory and IO.\n\n")
-		fmt.Fprintf(flag.CommandLine.Output(), "Usage: psitop [flags]\n\nFlags:\n")
+		fmt.Fprintf(flag.CommandLine.Output(), "stalltop shows which cgroups are stalled on CPU, memory and IO.\n\n")
+		fmt.Fprintf(flag.CommandLine.Output(), "Usage: stalltop [flags]\n\nFlags:\n")
 		flag.PrintDefaults()
 	}
 

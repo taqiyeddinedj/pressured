@@ -6,6 +6,13 @@ linters:
     - gocritic
     - misspell
     - revive
+  settings:
+    errcheck:
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+        - (*text/tabwriter.Writer).Flush
 formatters:
   enable:
     - gofmt

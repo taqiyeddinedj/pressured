@@ -1,0 +1,2 @@
+go test fuzz v1
+string("some avg10=200 avg60=0 avg300=0 total=0")

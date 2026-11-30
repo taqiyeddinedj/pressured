@@ -129,7 +129,9 @@ func BenchmarkParse(b *testing.B) {
 
 	for b.Loop() {
 		reader.Reset(input)
-		Parse(reader)
+		if _, err := Parse(reader); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 
@@ -154,7 +156,7 @@ func BenchmarkFileReader(b *testing.B) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	defer r.Close()
+	defer func() { _ = r.Close() }()
 
 	b.ReportAllocs()
 	for b.Loop() {

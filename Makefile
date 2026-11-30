@@ -17,12 +17,12 @@ cover:
 	go test -cover ./...
 
 
-# psitop is a real file, rebuilt only when a .go file is newer than it. 
-psitop: $(wildcard cmd/psitop/*.go internal/*/*.go)
-	go build -o psitop ./cmd/psitop
+# stalltop is a real file, rebuilt only when a .go file is newer than it. 
+stalltop: $(wildcard cmd/stalltop/*.go internal/*/*.go)
+	go build -o stalltop ./cmd/stalltop
 
 clean:
-	rm -f psitop *.out
+	rm -f stalltop *.out
 
 greet:
 	@echo "hello $$HOME"

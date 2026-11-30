@@ -1,4 +1,4 @@
-/psitop
+/stalltop
 *.out
 tmp/
-testdata
+testdatadist/
